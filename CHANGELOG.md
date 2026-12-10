@@ -10,6 +10,11 @@ the last release (`proto/forge/API.json`, `tools/proto-compat.py`).
 
 ### Added (project)
 
+- `forge::log::FrontendOptions` and `forge::log::is_compatible_frontend_v`
+  (`<forge/log_rt.hpp>`), and the rules for a library with its own Quill
+  loggers in the same process (docs/application.md, "Another Quill user in
+  the process"): the same queue type, forgecpp owns the backend, sinks
+  outlive the application.
 - Workflow `yocto-check`, whenever the layer, CMake or a bundled library
   changes: `tools/yocto-files.py` checks that each recipe packages every file
   its project installs (and that no two install the same one), and

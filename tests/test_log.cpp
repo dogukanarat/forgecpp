@@ -4,9 +4,13 @@
 #include <forge/testing.hpp>
 #include <forge/trace.hpp>
 
+#include <quill/Frontend.h>
+#include <quill/sinks/Sink.h>
+
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <thread>
 
 namespace {
 
@@ -123,6 +127,73 @@ TEST_CASE("log: real-time macros format on the background thread") {
     const auto logger = forge::log::get("rt-thread");
     FORGE_RT_WARN(logger, "late by {} us on channel {}", 17, std::string_view("rx1"));
     CHECK(out.text().find("[rt-thread] late by 17 us on channel rx1") != std::string::npos);
+}
+
+namespace {
+
+// A library's own Quill options: forgecpp's queue type, a queue that never grows.
+struct FixedQueue {
+    static constexpr quill::QueueType queue_type = quill::QueueType::UnboundedDropping;
+    static constexpr std::size_t initial_queue_capacity = 8u * 1024u;
+    static constexpr std::uint32_t blocking_queue_retry_interval_ns = 800;
+    static constexpr std::size_t unbounded_queue_max_capacity = 8u * 1024u;
+    static constexpr quill::HugePagesPolicy huge_pages_policy = quill::HugePagesPolicy::Never;
+};
+struct BoundedQueue : FixedQueue {
+    static constexpr quill::QueueType queue_type = quill::QueueType::BoundedDropping;
+};
+static_assert(forge::log::is_compatible_frontend_v<forge::log::FrontendOptions>);
+static_assert(forge::log::is_compatible_frontend_v<FixedQueue>);
+static_assert(!forge::log::is_compatible_frontend_v<BoundedQueue>);
+
+// The library's sink: the messages it gets.
+class ForeignSink final : public quill::Sink {
+public:
+    void write_log(quill::MacroMetadata const*, std::uint64_t, std::string_view, std::string_view, std::string const&,
+                   std::string_view, quill::LogLevel, std::string_view, std::string_view,
+                   std::vector<std::pair<std::string, std::string>> const*, std::string_view message,
+                   std::string_view) override {
+        std::lock_guard lock(m);
+        lines += message;
+        lines += '\n';
+    }
+    void flush_sink() override {}
+    std::string text() {
+        std::lock_guard lock(m);
+        return lines;
+    }
+
+private:
+    std::mutex m;
+    std::string lines;
+};
+
+}  // namespace
+
+TEST_CASE("log: another Quill user logs on the same threads") {
+    forge::log::init(quiet("foreign"));
+    Captured out;
+    auto sink = std::make_shared<ForeignSink>();
+    using Foreign = quill::FrontendImpl<FixedQueue>;
+    auto* foreign = Foreign::create_or_get_logger("foreign-lib", std::static_pointer_cast<quill::Sink>(sink));
+    const auto logger = forge::log::get("both");
+    // A thread that made its queue with the library's options first, then a
+    // thread (this one) where forgecpp logged first: both loggers on each.
+    std::thread rt([&] {
+        Foreign::preallocate();
+        QUILL_LOG_INFO(foreign, "library on its thread {}", 1);
+        FORGE_RT_WARN(logger, "forgecpp on the library's thread {}", 2);
+    });
+    rt.join();
+    logger->info("forgecpp on its thread {}", 3);
+    QUILL_LOG_INFO(foreign, "library on forgecpp's thread {}", 4);
+    foreign->flush_log();
+    const std::string text = out.text();
+    CHECK(text.find("forgecpp on the library's thread 2") != std::string::npos);
+    CHECK(text.find("forgecpp on its thread 3") != std::string::npos);
+    CHECK(sink->text().find("library on its thread 1") != std::string::npos);
+    CHECK(sink->text().find("library on forgecpp's thread 4") != std::string::npos);
+    Foreign::remove_logger(foreign);
 }
 
 TEST_CASE("log: JSON lines and the rotating file") {
