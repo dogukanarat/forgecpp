@@ -266,6 +266,32 @@ for a terminal or a disk. Real-time threads use `FORGE_RT_*` from
 thread, the queue drops instead of blocking when it is full. Under systemd
 (journald) each line carries its syslog priority instead of colours.
 
+### Another Quill user in the process
+
+A library that logs through Quill itself (its own loggers and sinks, an
+existing code base moved onto forgecpp) shares Quill's backend thread and the
+threads' queues with forgecpp. Rules, each learned from a crash:
+
+- **One Quill.** The library is built against the Quill that forgecpp
+  installs (same version, same headers); two copies of Quill in one process
+  break each other.
+- **The same queue type.** A thread's queue is made by the first logger that
+  logs on it; a logger with another `queue_type` on the same thread reads it as
+  the wrong kind of queue (a crash on the main loop thread, where both log). Use
+  `forge::log::FrontendOptions`, or options of your own that pass
+  `static_assert(forge::log::is_compatible_frontend_v<MyOptions>)`. Capacities
+  may differ: a real-time thread that must never allocate gets
+  `initial_queue_capacity == unbounded_queue_max_capacity` and calls
+  `quill::FrontendImpl<MyOptions>::preallocate()` before it logs.
+- **forgecpp owns the backend.** `quill::Backend::start()` from the library
+  does nothing once forgecpp has started it (its options are not applied), and
+  the library must not call `quill::Backend::stop()`: that ends forgecpp's
+  logging too.
+- **Sinks outlive the application.** The backend flushes every logger's sinks
+  when it stops, after `on_stop()`: a sink of the library that forwards to
+  `logger()` must still exist then (a static object that stops forwarding in
+  `on_stop()`).
+
 ## `forge::Channel<T>` (moodycamel::ConcurrentQueue)
 
 ```cpp

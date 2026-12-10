@@ -38,6 +38,27 @@ QuillLogger* quill_logger(const Logger& logger);
 
 }  // namespace forge::log::detail
 
+namespace forge::log {
+
+/// The Quill frontend options of forgecpp's loggers, for a library with its own
+/// Quill loggers in the same process (docs/application.md, "Another Quill user
+/// in the process"). A thread's queue is made by the first logger that logs on
+/// it, and every logger on that thread reads it as the queue type of its own
+/// options: the other library's options must have the same queue_type and
+/// huge_pages_policy (is_compatible_frontend_v). The capacities may differ; a
+/// queue that never grows, for a real-time thread, is UnboundedDropping with
+/// initial_queue_capacity == unbounded_queue_max_capacity, made by the thread
+/// before its first log call (quill::FrontendImpl<Options>::preallocate()).
+using FrontendOptions = detail::FrontendOptions;
+
+/// True when Quill loggers with the options `T` can log on the same threads as
+/// forgecpp's.
+template <class T>
+inline constexpr bool is_compatible_frontend_v =
+    T::queue_type == FrontendOptions::queue_type && T::huge_pages_policy == FrontendOptions::huge_pages_policy;
+
+}  // namespace forge::log
+
 #define FORGE_RT_TRACE(logger, fmt, ...) \
     QUILL_LOG_TRACE_L1(::forge::log::detail::quill_logger(logger), fmt, ##__VA_ARGS__)
 #define FORGE_RT_DEBUG(logger, fmt, ...) QUILL_LOG_DEBUG(::forge::log::detail::quill_logger(logger), fmt, ##__VA_ARGS__)
