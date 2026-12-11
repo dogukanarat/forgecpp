@@ -179,7 +179,7 @@ cat > "${DIR}/src/${IDENT}.hpp" <<EOF
 //   link       [forge].control  commands (c2 frames): forgectl -e tcp://<host>:5557 controls|set|call|logs|watch ...
 //              [forge].events   state, alarms, logs, audit, health, metrics (PUB)
 //              [forge].data     this application's streams (PUB, "ticks")  // [stream]
-//   console    -i (local) or telnet <host> 2323 ([console].telnet)
+//   console    -i (local) or telnet localhost 2323 ([console].telnet; other hosts need [auth])
 //
 // This is the smallest shape: a schema, controls, a timer. forgecpp-new  // [minimal]
 // without --minimal shows a command line flag, a REST route, console   // [minimal]
@@ -379,7 +379,7 @@ events = "tcp://*:5559"   # PUB: state, alarms, log, audit, health, metrics
 data = "tcp://*:5555"     # PUB: streams ("ticks")
 
 [console]
-telnet = "0.0.0.0:2323"   # remote console (empty = off)
+telnet = "127.0.0.1:2323" # remote console (empty = off). "0.0.0.0:2323" for other machines: set [auth] first
 # prompt = "${NAME}> "
 
 [state]
@@ -514,7 +514,7 @@ The same ways in as every forgecpp application:
 | Link | \`forgectl -e tcp://<host>:5557 info / controls / set interval_ms 500 / call burst count=5 / logs -n 50 / watch\` |
 | Commands | \`status\` (0x0100, \`proto/${PKG}/${PKG}.proto\`): binary on the link, JSON on \`POST /forge/api/commands/status\` | [command]
 | Streams | \`[forge].data\` topic \`ticks\` (\`${PKG}.tick\`); \`clients/watch.py\` | [stream]
-| Console | \`-i\` locally, \`telnet <host> 2323\` remotely |
+| Console | \`-i\` locally, \`telnet localhost 2323\` (open it to other hosts only with \`[auth]\`) |
 | Config | \`${NAME} --help-config\`, \`${NAME} -c file --check-config\` |
 EOF
 
