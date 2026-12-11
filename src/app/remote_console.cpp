@@ -79,6 +79,14 @@ void RemoteConsole::start_telnet(const Config& cfg) {
     telnet_->start();
     d_.endpoints.set("telnet", telnet_->endpoint());
     app_.logger()->info("console: telnet on {}", telnet_->endpoint());
+    const auto colon = listen.rfind(':');
+    const auto host = colon == std::string::npos ? listen : listen.substr(0, colon);
+    if (!app_.auth().enabled() && !is_loopback(host)) {
+        app_.logger()->warn(
+            "console: no [auth] configured - anyone who can reach {} gets an admin console (set [auth] users, or "
+            "console.telnet = \"127.0.0.1:{}\")",
+            telnet_->endpoint(), colon == std::string::npos ? std::string{} : listen.substr(colon + 1));
+    }
 }
 
 void RemoteConsole::stop() {

@@ -343,6 +343,9 @@ throws it keeps working.
 `telnet board 2323` (several sessions, each with its own output). With
 `[auth]` the session asks for a user and password (not echoed) and commands
 run with that user's role. `logs on|off [level]` follows the log (levels in colour; `color off` for plain text), `whoami`, `exit`.
+Without `[auth]` every session is an admin: on any address other than
+`127.0.0.1` the application logs a warning at start, and `forgecpp-new`
+writes `127.0.0.1:2323` for that reason.
 Telnet is not encrypted: keep it on a trusted network, or bind it to
 `127.0.0.1` and reach it through `ssh -L`.
 
