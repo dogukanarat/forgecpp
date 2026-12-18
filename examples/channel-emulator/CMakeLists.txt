@@ -41,6 +41,12 @@ forge_add_app(channel-emulator
     ${_install_mode})
 
 configure_file(config/channel-emulator.toml "${CMAKE_CURRENT_BINARY_DIR}/channel-emulator.toml" COPYONLY)
+if(EMU_STANDALONE)
+    # A Debian package: cmake --build build --target channel-emulator-install (with -DCMAKE_INSTALL_PREFIX=/usr).
+    forge_add_package(channel-emulator
+        DESCRIPTION "Radio channel emulator for radio-controller (forgecpp example)"
+        MAINTAINER "forgecpp <forgecpp@users.noreply.github.com>")
+endif()
 
 if(EMU_STANDALONE)
     include(CTest)

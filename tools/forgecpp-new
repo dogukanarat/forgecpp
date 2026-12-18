@@ -115,10 +115,15 @@ forge_add_app(${NAME}
     RESTART on-failure MAX_RESTARTS 3 RESTART_WINDOW 600 RESTART_DELAY 2 WATCHDOG 30)
 target_compile_definitions(${NAME} PRIVATE APP_VERSION="\${PROJECT_VERSION}")
 # {proto
-install(FILES proto/${PKG}/${PKG}.proto DESTINATION \${CMAKE_INSTALL_DATADIR}/${NAME}/proto/${PKG})
-forge_install_python(DIRECTORY "\${CMAKE_CURRENT_BINARY_DIR}/python")  # ${PKG} in site-packages
+install(FILES proto/${PKG}/${PKG}.proto DESTINATION \${CMAKE_INSTALL_DATADIR}/${NAME}/proto/${PKG}
+        COMPONENT ${NAME})
+forge_install_python(DIRECTORY "\${CMAKE_CURRENT_BINARY_DIR}/python" COMPONENT ${NAME})  # ${PKG} in site-packages
 # }proto
-install(PROGRAMS clients/watch.py DESTINATION \${CMAKE_INSTALL_DATADIR}/${NAME}/clients)  # [stream]
+install(PROGRAMS clients/watch.py DESTINATION \${CMAKE_INSTALL_DATADIR}/${NAME}/clients COMPONENT ${NAME})  # [stream]
+
+# Debian package: cmake -B build -DCMAKE_INSTALL_PREFIX=/usr, then
+# cmake --build build --target ${NAME}-install (or ${NAME}-deb for the .deb only).
+forge_add_package(${NAME} DESCRIPTION "${DESCRIPTION}")
 
 include(CTest)
 if(BUILD_TESTING)

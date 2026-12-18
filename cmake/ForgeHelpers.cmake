@@ -34,6 +34,9 @@
 #                                    small projects (42 -> 54 s): a developer setting, off by default
 #       [NO_INSTALL])
 #
+#   forge_add_package(<app> ...)    a Debian package of the application, targets <app>-deb and
+#                                    <app>-install (see the function below)
+#
 #   forge_add_web(<target>
 #       DIR <dir>                    every file under <dir> is compiled into <target>
 #       [PREFIX <url prefix>])       URL prefix, default "/" (web/index.html -> /index.html)
@@ -54,7 +57,7 @@
 #     to the other end) are in <build>/forge_proto/<target>/proto/.
 #     Needs on the build machine: protoc and Python 3 with the protobuf module.
 #
-#   forge_install_python(DIRECTORY <dir> [NANOPB])
+#   forge_install_python(DIRECTORY <dir> [NANOPB] [COMPONENT <c>])
 #     Install the Python modules under <dir> (e.g. the PYTHON dir of
 #     forge_add_proto: <dir>/radio/radio_pb2.py) into site-packages, next to
 #     forgecpp's forge package, so clients simply `from radio import radio_pb2`.
@@ -249,7 +252,10 @@ function(_forge_python_sitedir out)
         endif()
     endif()
     find_package(Python3 QUIET COMPONENTS Interpreter)
-    if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    if(CMAKE_INSTALL_PREFIX STREQUAL "/usr" AND EXISTS "/usr/lib/python3/dist-packages" AND NOT CMAKE_CROSSCOMPILING)
+        # A Debian or Ubuntu system prefix (a package, forge_add_package): the distribution's module directory.
+        set(dir "lib/python3/dist-packages")
+    elseif(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
         # The interpreter's own directory when it is under the prefix (Debian:
         # /usr/local/lib/python3.X/dist-packages), else lib/python3.X/site-packages.
         execute_process(
@@ -266,7 +272,7 @@ function(_forge_python_sitedir out)
 endfunction()
 
 function(forge_install_python)
-    cmake_parse_arguments(ARG "NANOPB" "DIRECTORY" "" ${ARGN})
+    cmake_parse_arguments(ARG "NANOPB" "DIRECTORY;COMPONENT" "" ${ARGN})
     if(NOT ARG_DIRECTORY)
         message(FATAL_ERROR "forge_install_python: DIRECTORY is required")
     endif()
@@ -275,7 +281,11 @@ function(forge_install_python)
     if(NOT ARG_NANOPB)
         set(skip PATTERN "nanopb_pb2.py" EXCLUDE)
     endif()
-    install(DIRECTORY "${ARG_DIRECTORY}/" DESTINATION "${site}"
+    set(comp)
+    if(ARG_COMPONENT)
+        set(comp COMPONENT ${ARG_COMPONENT})
+    endif()
+    install(DIRECTORY "${ARG_DIRECTORY}/" DESTINATION "${site}" ${comp}
             FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE ${skip})
 endfunction()
 
@@ -350,19 +360,189 @@ function(forge_add_app name)
         return()
     endif()
 
-    install(TARGETS ${name} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    # Every file of the application is in the install component <name>, the
+    # contents of its package (forge_add_package).
+    install(TARGETS ${name} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT ${name})
+    set(_units "")
     if(ARG_CONFIG)
         install(FILES ${ARG_CONFIG}
                 DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/${name}
-                RENAME ${name}.toml)
+                RENAME ${name}.toml
+                COMPONENT ${name})
+        set_property(TARGET ${name} PROPERTY FORGE_CONFFILES "${CMAKE_INSTALL_FULL_SYSCONFDIR}/${name}/${name}.toml")
     endif()
     if(ARG_SERVICE)
         if(NOT DEFINED FORGE_SYSTEMD_UNIT_DIR)
             # systemd searches <prefix>/lib/systemd/system (also on lib64 systems).
             set(FORGE_SYSTEMD_UNIT_DIR "lib/systemd/system")
         endif()
-        install(FILES ${ARG_SERVICE} DESTINATION ${FORGE_SYSTEMD_UNIT_DIR})
+        install(FILES ${ARG_SERVICE} DESTINATION ${FORGE_SYSTEMD_UNIT_DIR} COMPONENT ${name})
+        foreach(_s IN LISTS ARG_SERVICE)
+            get_filename_component(_u "${_s}" NAME)
+            if(NOT _u MATCHES "@\\.service$")
+                list(APPEND _units "${_u}")
+            endif()
+        endforeach()
     endif()
+    set_property(TARGET ${name} PROPERTY FORGE_UNITS "${_units}")
+    set_property(TARGET ${name} PROPERTY FORGE_USER "${ARG_USER}")
+endfunction()
+
+# forge_add_package(<app>
+#     [VERSION <v>]               default: the project's version
+#     [DESCRIPTION <text>]        default: the DESCRIPTION of forge_add_app
+#     [MAINTAINER <text>] [HOMEPAGE <url>]
+#     [DEPENDS <debian deps...>]  more than the shared libraries (dpkg-shlibdeps finds those)
+#     [COMPONENTS <names...>]     more install components in the package (install(... COMPONENT <app>)
+#                                 puts a file in it without this)
+#     [CONFFILES <paths...>]      more configuration files dpkg keeps on upgrade (the app's TOML is one)
+#     [ENABLE]                    enable and start the systemd unit at install (default: installed only)
+#     [NO_BUNDLE])                depend on an installed forgecpp instead of carrying its libraries
+# A Debian package of a forge_add_app application: target <app>-deb writes
+# <build>/packages/<app>_<version>_<arch>.deb, target <app>-install writes it and
+# installs it with `sudo apt-get install` (one command: cmake --build build --target <app>-install).
+# Configure with -DCMAKE_INSTALL_PREFIX=/usr (then the TOML goes to /etc/<app>/).
+# The package holds the binary, its TOML, its systemd unit and, unless NO_BUNDLE, the
+# shared libraries of forgecpp's own directory (libforgecpp, its libzmq, ...) in
+# <libdir>/<app>, found through the binary's RPATH; everything else comes from the
+# distribution. Installing it reloads systemd and makes the unit's USER; removing it
+# stops and disables the unit. Needs dpkg-deb and dpkg-shlibdeps (dpkg-dev).
+function(forge_add_package name)
+    cmake_parse_arguments(ARG "ENABLE;NO_BUNDLE" "VERSION;DESCRIPTION;MAINTAINER;HOMEPAGE"
+        "DEPENDS;COMPONENTS;CONFFILES" ${ARGN})
+    if(NOT TARGET ${name})
+        message(FATAL_ERROR "forge_add_package(${name}): no target ${name} (forge_add_app first)")
+    endif()
+    if(NOT CMAKE_INSTALL_PREFIX STREQUAL "/usr")
+        message(STATUS "forge_add_package(${name}): CMAKE_INSTALL_PREFIX is ${CMAKE_INSTALL_PREFIX}; "
+                       "a Debian package normally installs under /usr (-DCMAKE_INSTALL_PREFIX=/usr)")
+    endif()
+    if(NOT ARG_VERSION)
+        set(ARG_VERSION "${PROJECT_VERSION}")
+    endif()
+    if(NOT ARG_VERSION)
+        set(ARG_VERSION "0.0.0")
+    endif()
+    if(NOT ARG_DESCRIPTION)
+        set(ARG_DESCRIPTION "${name}, a forgecpp application")
+    endif()
+    if(NOT ARG_MAINTAINER)
+        set(ARG_MAINTAINER "${name} maintainers")
+    endif()
+    get_target_property(_units ${name} FORGE_UNITS)
+    get_target_property(_user ${name} FORGE_USER)
+    get_target_property(_conf ${name} FORGE_CONFFILES)
+    foreach(v _units _user _conf)
+        if(NOT ${v})
+            set(${v} "")
+        endif()
+    endforeach()
+    list(APPEND _conf ${ARG_CONFFILES})
+
+    # The libraries of forgecpp's own directory travel with the binary.
+    if(NOT ARG_NO_BUNDLE AND TARGET forgecpp::forgecpp)
+        set(_pkglib "${CMAKE_INSTALL_LIBDIR}/${name}")
+        file(RELATIVE_PATH _rel "/${CMAKE_INSTALL_BINDIR}" "/${_pkglib}")
+        set_target_properties(${name} PROPERTIES INSTALL_RPATH "$ORIGIN/${_rel}" INSTALL_RPATH_USE_LINK_PATH OFF)
+        install(CODE "
+            file(GET_RUNTIME_DEPENDENCIES
+                EXECUTABLES \"$<TARGET_FILE:${name}>\"
+                RESOLVED_DEPENDENCIES_VAR _deps
+                UNRESOLVED_DEPENDENCIES_VAR _unresolved
+                DIRECTORIES \"$<TARGET_FILE_DIR:forgecpp::forgecpp>\"
+                POST_INCLUDE_REGEXES \"^$<TARGET_FILE_DIR:forgecpp::forgecpp>/\"
+                POST_EXCLUDE_REGEXES \".*\")
+            foreach(_d IN LISTS _deps)
+                file(INSTALL \"\${_d}\" DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${_pkglib}\" FOLLOW_SYMLINK_CHAIN)
+            endforeach()"
+            COMPONENT ${name})
+    endif()
+
+    set(_dir "${CMAKE_BINARY_DIR}/forge_package/${name}")
+    file(MAKE_DIRECTORY "${_dir}/control")
+    # Maintainer scripts (Debian Policy 6): systemd only where it runs (not in a chroot or container build).
+    string(REPLACE ";" " " _unit_list "${_units}")
+    set(_systemd "command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]")
+    set(_postinst "#!/bin/sh\nset -e\nif [ \"$1\" = configure ]; then\n")
+    if(_user)
+        string(APPEND _postinst "    if ! getent passwd ${_user} >/dev/null; then\n"
+            "        adduser --system --group --no-create-home --home /nonexistent ${_user} >/dev/null 2>&1 || "
+            "useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ${_user}\n    fi\n")
+    endif()
+    if(_units)
+        string(APPEND _postinst "    if ${_systemd}; then\n        systemctl daemon-reload\n")
+        if(ARG_ENABLE)
+            string(APPEND _postinst "        systemctl enable --now ${_unit_list}\n")
+        else()
+            string(APPEND _postinst "        systemctl try-restart ${_unit_list}\n")
+        endif()
+        string(APPEND _postinst "    fi\n")
+    endif()
+    string(APPEND _postinst "fi\nexit 0\n")
+    set(_prerm "#!/bin/sh\nset -e\n")
+    set(_postrm "#!/bin/sh\nset -e\n")
+    if(_units)
+        string(APPEND _prerm "if [ \"$1\" = remove ] && ${_systemd}; then\n"
+            "    systemctl disable --now ${_unit_list} || true\nfi\n")
+        string(APPEND _postrm "if ${_systemd}; then\n    systemctl daemon-reload || true\nfi\n")
+    endif()
+    string(APPEND _prerm "exit 0\n")
+    string(APPEND _postrm "exit 0\n")
+    set(_conffiles "")
+    foreach(c IN LISTS _conf)
+        string(APPEND _conffiles "${c}\n")
+    endforeach()
+    foreach(f postinst prerm postrm conffiles)
+        file(WRITE "${_dir}/control/${f}" "${_${f}}")
+        file(CHMOD "${_dir}/control/${f}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ
+             GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+    endforeach()
+    set(_extra "${_dir}/control/postinst;${_dir}/control/prerm;${_dir}/control/postrm")
+    if(_conffiles)
+        list(APPEND _extra "${_dir}/control/conffiles")
+    endif()
+
+    set(_projects "${CMAKE_BINARY_DIR};${PROJECT_NAME};${name};/")
+    foreach(c IN LISTS ARG_COMPONENTS)
+        list(APPEND _projects "${CMAKE_BINARY_DIR};${PROJECT_NAME};${c};/")
+    endforeach()
+    list(JOIN ARG_DEPENDS ", " _depends)
+    set(_cfg "${_dir}/CPackConfig.cmake")
+    file(GENERATE OUTPUT "${_cfg}" CONTENT "
+set(CPACK_GENERATOR DEB)
+set(CPACK_PACKAGE_NAME \"${name}\")
+set(CPACK_PACKAGE_VERSION \"${ARG_VERSION}\")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY \"${ARG_DESCRIPTION}\")
+set(CPACK_PACKAGE_DESCRIPTION \"${ARG_DESCRIPTION}\")
+set(CPACK_PACKAGE_CONTACT \"${ARG_MAINTAINER}\")
+set(CPACK_INSTALL_CMAKE_PROJECTS \"${_projects}\")
+set(CPACK_CMAKE_GENERATOR \"${CMAKE_GENERATOR}\")
+set(CPACK_SET_DESTDIR ON)
+set(CPACK_INSTALL_PREFIX \"${CMAKE_INSTALL_PREFIX}\")
+set(CPACK_PACKAGE_DIRECTORY \"${CMAKE_BINARY_DIR}/packages\")
+set(CPACK_OUTPUT_CONFIG_FILE \"${_cfg}\")
+set(CPACK_PACKAGE_FILE_NAME \"${name}-${ARG_VERSION}\")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+set(CPACK_DEBIAN_PACKAGE_SECTION net)
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS_PRIVATE_DIRS \"${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/${name}\")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS \"${_depends}\")
+set(CPACK_DEBIAN_PACKAGE_HOMEPAGE \"${ARG_HOMEPAGE}\")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA \"${_extra}\")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION ON)
+set(CPACK_STRIP_FILES ON)
+set(CPACK_THREADS 0)
+")
+    add_custom_target(${name}-deb
+        COMMAND "${CMAKE_CPACK_COMMAND}" --config "${_cfg}"
+        DEPENDS ${name}
+        COMMENT "Debian package of ${name} in ${CMAKE_BINARY_DIR}/packages"
+        VERBATIM)
+    add_custom_target(${name}-install
+        COMMAND sh -c "sudo apt-get install -y --reinstall \"$(ls -t ${CMAKE_BINARY_DIR}/packages/${name}_*.deb | head -n 1)\""
+        DEPENDS ${name}-deb
+        USES_TERMINAL
+        VERBATIM)
 endfunction()
 
 function(forge_add_test name)
