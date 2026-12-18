@@ -10,6 +10,16 @@ the last release (`proto/forge/API.json`, `tools/proto-compat.py`).
 
 ### Added (project)
 
+- `forge_add_package(<app>)` (CMake): a Debian package of an application,
+  installed in one command (`cmake --build build --target <app>-install`):
+  the binary, its TOML as a conffile, its systemd unit and forgecpp's own
+  shared libraries (RPATH `$ORIGIN`), `Depends:` from dpkg-shlibdeps,
+  maintainer scripts that reload systemd, make the unit's user and stop the
+  unit on removal. `forge_add_app` puts every file of the application in the
+  install component `<app>`, `forge_install_python` takes `COMPONENT`, and
+  `forgecpp-new` projects call `forge_add_package` (docs/tutorials/07-deploy.md).
+  With the prefix `/usr` on Debian or Ubuntu the Python modules go to
+  `lib/python3/dist-packages`.
 - `forge::log::FrontendOptions` and `forge::log::is_compatible_frontend_v`
   (`<forge/log_rt.hpp>`), and the rules for a library with its own Quill
   loggers in the same process (docs/application.md, "Another Quill user in
